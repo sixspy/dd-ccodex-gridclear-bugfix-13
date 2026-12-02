@@ -1,6 +1,6 @@
 export const clearingBoardView = `
 <section class="view clearing-board" v-if="tab===0">
-  <header class="view-head"><h2>出清看板</h2><p class="muted">边际电价、叠供阶梯与演算痕迹</p></header>
+  <header class="view-head"><h2>出清看板</h2><p class="muted">边际电价、叠供阶梯与演算痕迹；对账后看板钉住对账版，二次演算仅作草稿计数</p></header>
   <div class="toolbar">
     <select v-model.number="selectedPeriod" @change="loadPeriodBoard">
       <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.trade_date }} {{ p.period_code }}</option>

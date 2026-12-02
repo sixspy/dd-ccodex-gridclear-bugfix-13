@@ -1,10 +1,10 @@
-"""出清快照封存：封存后方许正式结算回写。"""
+"""出清快照封存：封存后方许正式结算回写；对账后封存链冻结。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
 from auth import AuthHeader, require_dispatcher
-from db import connect, now_iso, write_audit, write_history
+from db import connect, now_iso, reconcile_mark_for_period, write_audit, write_history
 
 router = APIRouter(tags=["snapshots"])
 
@@ -38,9 +38,12 @@ def seal_snapshot(snapshot_id: int, authorization: AuthHeader):
             raise HTTPException(404, "出清快照不存在")
         if snap["snapshot_status"] == "trial":
             raise HTTPException(409, "试算快照不可封存")
-        # BUGFIX-13 埋雷：过期/已封存字段未校验，允许二次封存
-        # if snap["snapshot_status"] == "sealed":
-        #     raise HTTPException(409, "快照已封存")
+        # BUGFIX-13：已封存快照禁止二次封存；时段对账后封存链整体冻结，
+        # 防止二次演算借新快照升正覆盖对账版。
+        if snap["snapshot_status"] == "sealed":
+            raise HTTPException(409, "快照已封存，禁止二次封存")
+        if reconcile_mark_for_period(conn, snap["period_id"]):
+            raise HTTPException(409, "该时段已完成对账，封存链冻结")
         conn.execute(
             """UPDATE clearing_snapshots SET snapshot_status='sealed', sealed_at=?, sealed_by=?
                WHERE id=?""",

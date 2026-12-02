@@ -121,6 +121,8 @@ createApp({
         { label: "边际电价", value: snap ? snap.marginal_price : "—" },
         { label: "出清量 MWh", value: snap ? snap.total_cleared_mwh : "—" },
         { label: "快照状态", value: snap ? snap.snapshot_status : "无" },
+        { label: "对账状态", value: board.value.reconciled ? "已对账" : "未对账" },
+        { label: "对账后草稿", value: board.value.post_reconcile_draft_runs + " 笔" },
         { label: "正式结算", value: board.value.formal_settlement_mwh + " MWh" },
         { label: "阻塞锁", value: board.value.congestion_locked ? "已锁定" : "未锁定" },
       ];
@@ -319,6 +321,16 @@ createApp({
         flashErr(e);
       }
     }
+    async function doReconcile() {
+      try {
+        await api.reconcile(selectedPeriod.value, "看板发起对账确认");
+        flashOk("对账完成：对账覆盖卡位已落，正式结果冻结");
+        await loadLedger();
+        await loadPeriodBoard();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
     async function submitBid() {
       try {
         await api.post("/api/market/bids", {
@@ -419,6 +431,7 @@ createApp({
       doSealLatest,
       doPostFormal,
       doPromote,
+      doReconcile,
       submitBid,
       barWidth,
       lockRow,

@@ -45,6 +45,11 @@ export function createApi(tokenRef) {
     ledger: () => request("/api/settlements/ledger"),
     postFormal: (periodId) =>
       request("/api/settlements/post_formal", { method: "POST", body: { period_id: periodId } }),
+    reconcile: (periodId, note) =>
+      request("/api/settlements/reconcile", {
+        method: "POST",
+        body: { period_id: periodId, note: note || "" },
+      }),
     congestion: () => request("/api/congestion/status"),
     lockCongestion: (pid, remark) =>
       request(`/api/congestion/${pid}/lock`, { method: "POST", body: { remark } }),

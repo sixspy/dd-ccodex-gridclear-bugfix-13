@@ -180,6 +180,18 @@ CREATE TABLE IF NOT EXISTS imbalance_assessments(
   FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
 );
 
+CREATE TABLE IF NOT EXISTS reconcile_marks(
+  period_id INTEGER PRIMARY KEY,
+  snapshot_id INTEGER NOT NULL,
+  last_run_id INTEGER NOT NULL DEFAULT 0,
+  lock_key TEXT NOT NULL,
+  note TEXT,
+  reconciled_by TEXT NOT NULL,
+  reconciled_at TEXT NOT NULL,
+  FOREIGN KEY(period_id) REFERENCES delivery_periods(id),
+  FOREIGN KEY(snapshot_id) REFERENCES clearing_snapshots(id)
+);
+
 CREATE TABLE IF NOT EXISTS audit_logs(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor TEXT NOT NULL,
@@ -438,6 +450,23 @@ def gate_is_closed(conn: sqlite3.Connection, period_id: int) -> bool:
         "SELECT state FROM gate_states WHERE period_id=?", (period_id,)
     ).fetchone()
     return bool(row and row["state"] == "closed")
+
+
+# gridclear-bugfix-13：对账覆盖卡位。对账标记落下后，二次演算只能开新草稿，
+# 禁止覆盖已对账正式行；卡位键全局唯一，由 reconcile_marks 主键原子抢占。
+RECONCILE_LOCK_KEY = "对账覆盖卡位"
+
+
+def reconcile_lock_key(period_id: int) -> str:
+    return f"{RECONCILE_LOCK_KEY}:period:{period_id}"
+
+
+def reconcile_mark_for_period(
+    conn: sqlite3.Connection, period_id: int
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM reconcile_marks WHERE period_id=?", (period_id,)
+    ).fetchone()
 
 
 def congestion_is_locked(conn: sqlite3.Connection, period_id: int) -> bool:

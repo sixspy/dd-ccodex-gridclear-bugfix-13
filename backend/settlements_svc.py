@@ -1,13 +1,22 @@
-"""结算流水：正式须已封存快照；支持草案与升正。"""
+"""结算流水：正式须已封存快照；支持草案与升正；对账后正式行冻结。"""
 from __future__ import annotations
 
 import json
+import sqlite3
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from auth import AuthHeader, require_dispatcher
-from db import connect, now_iso, sealed_snapshot_for_period, write_audit
+from db import (
+    connect,
+    now_iso,
+    reconcile_lock_key,
+    reconcile_mark_for_period,
+    sealed_snapshot_for_period,
+    write_audit,
+    write_history,
+)
 
 router = APIRouter(tags=["settlements"])
 
@@ -25,6 +34,11 @@ class DraftIn(BaseModel):
 
 class PromoteIn(BaseModel):
     period_id: int
+
+
+class ReconcileIn(BaseModel):
+    period_id: int
+    note: str = ""
 
 
 def _amount(energy: float, price: float) -> float:
@@ -77,10 +91,69 @@ def draft_settlement(body: DraftIn, authorization: AuthHeader):
     return {"id": cur.lastrowid, "entry_kind": "draft", "amount_yuan": amt}
 
 
+@router.post("/api/settlements/reconcile")
+def reconcile_period(body: ReconcileIn, authorization: AuthHeader):
+    """对账确认：结果对外确认后落「对账覆盖卡位」，正式行随即冻结。
+
+    卡位即 reconcile_marks 主键，同事务原子抢占：并发双抢必一胜一负，
+    败方留「争用失败」痕迹；重复对账 409。
+    """
+    user = require_dispatcher(authorization)
+    key = reconcile_lock_key(body.period_id)
+    with connect() as conn:
+        if not conn.execute(
+            "SELECT id FROM delivery_periods WHERE id=?", (body.period_id,)
+        ).fetchone():
+            raise HTTPException(404, "交割时段不存在")
+        sealed = sealed_snapshot_for_period(conn, body.period_id)
+        if not sealed:
+            raise HTTPException(409, "无已封存出清快照，不可对账")
+        formal = conn.execute(
+            """SELECT COUNT(*) c FROM settlement_entries
+               WHERE period_id=? AND entry_kind='formal'""",
+            (body.period_id,),
+        ).fetchone()["c"]
+        if formal < 1:
+            raise HTTPException(409, "无正式结算行，不可对账")
+        last_run = conn.execute(
+            "SELECT COALESCE(MAX(id),0) m FROM clearing_runs WHERE period_id=?",
+            (body.period_id,),
+        ).fetchone()["m"]
+        try:
+            conn.execute(
+                """INSERT INTO reconcile_marks(period_id,snapshot_id,last_run_id,lock_key,
+                   note,reconciled_by,reconciled_at) VALUES (?,?,?,?,?,?,?)""",
+                (body.period_id, sealed["id"], last_run, key, body.note, user, now_iso()),
+            )
+        except sqlite3.IntegrityError:
+            write_audit(conn, user, "争用失败", key, {"reason": "对账覆盖卡位已被占用"})
+            conn.commit()
+            raise HTTPException(409, "该时段已完成对账，对账覆盖卡位不可重复抢占")
+        write_history(
+            conn, "reconcile_marks", body.period_id, "reconciled", None, "reconciled", user
+        )
+        write_audit(
+            conn,
+            user,
+            "对账确认",
+            f"period:{body.period_id}",
+            {"snapshot_id": sealed["id"], "lock_key": key, "formal_rows": formal},
+        )
+        conn.commit()
+    return {
+        "period_id": body.period_id,
+        "snapshot_id": sealed["id"],
+        "lock_key": key,
+        "reconciled": True,
+    }
+
+
 @router.post("/api/settlements/promote")
 def promote_drafts(body: PromoteIn, authorization: AuthHeader):
     user = require_dispatcher(authorization)
     with connect() as conn:
+        if reconcile_mark_for_period(conn, body.period_id):
+            raise HTTPException(409, "该时段已完成对账，草案升正冻结")
         sealed = sealed_snapshot_for_period(conn, body.period_id)
         if not sealed:
             raise HTTPException(409, "无已封存出清快照，不可升正")
@@ -114,6 +187,9 @@ def promote_drafts(body: PromoteIn, authorization: AuthHeader):
 def post_formal(body: FormalPostIn, authorization: AuthHeader):
     user = require_dispatcher(authorization)
     with connect() as conn:
+        # BUGFIX-13：对账后正式结算行冻结，禁止二次回写覆盖对账版。
+        if reconcile_mark_for_period(conn, body.period_id):
+            raise HTTPException(409, "该时段已完成对账，正式结算行禁止二次覆盖")
         sealed = sealed_snapshot_for_period(conn, body.period_id)
         if not sealed:
             raise HTTPException(409, "未封存边际出清快照，禁止正式结算回写")

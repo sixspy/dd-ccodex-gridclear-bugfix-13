@@ -1,4 +1,4 @@
-"""出清演算：正式须已关闸；试算不写正式快照。"""
+"""出清演算：正式须已关闸；试算不写正式快照；已对账时段禁二次正式演算。"""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,14 @@ from pydantic import BaseModel, Field
 
 from auth import AuthHeader, require_dispatcher
 from clearing_engine import merit_order_clear, replay_clearing_audit, validate_segment_curve
-from db import connect, gate_is_closed, now_iso, write_audit
+from db import (
+    connect,
+    gate_is_closed,
+    now_iso,
+    reconcile_lock_key,
+    reconcile_mark_for_period,
+    write_audit,
+)
 
 router = APIRouter(tags=["clearing"])
 
@@ -48,6 +55,22 @@ def run_clearing(body: RunClearingIn, authorization: AuthHeader):
 
         if body.run_mode == "formal" and not gate_is_closed(conn, body.period_id):
             raise HTTPException(409, "申报闸未关，禁止正式出清")
+
+        # BUGFIX-13 演算覆盖闸（甲写法）：对账态核验与覆盖闸同事务。
+        # 对账完成意味着结果已对外确认，已对账时段的二次正式演算整笔失败、
+        # 正式结果零覆盖；如需复算只能走试算草稿（新草稿号）。
+        if body.run_mode == "formal" and reconcile_mark_for_period(conn, body.period_id):
+            write_audit(
+                conn,
+                user,
+                "二次演算拦截",
+                f"period:{body.period_id}",
+                {"lock_key": reconcile_lock_key(body.period_id), "run_mode": body.run_mode},
+            )
+            conn.commit()
+            raise HTTPException(
+                409, "该时段已完成对账，禁止二次演算覆盖正式结果；如需复算请走试算草稿"
+            )
 
         segments = conn.execute(
             """SELECT unit_code, segment_no, price_yuan_mwh, quantity_mwh

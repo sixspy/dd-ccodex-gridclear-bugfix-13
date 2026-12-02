@@ -37,6 +37,7 @@ TABLES = [
     "settlement_entries",
     "congestion_locks",
     "imbalance_assessments",
+    "reconcile_marks",
     "audit_logs",
     "change_history",
     "row_locks",

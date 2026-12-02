@@ -5,7 +5,9 @@ export const settlementLedgerView = `
     <select v-model.number="selectedPeriod"><option v-for="p in periods" :key="p.id" :value="p.id">{{p.period_code}}</option></select>
     <button class="btn accent" v-if="canDispatch" @click="doPostFormal">正式结算回写</button>
     <button class="btn" v-if="canDispatch" @click="doPromote">草案升正</button>
+    <button class="btn" v-if="canDispatch" @click="doReconcile">对账确认</button>
   </div>
+  <p class="hint">对账确认后正式结果冻结：二次演算只能开新草稿，禁止覆盖已对账正式行。</p>
   <div class="ledger-summary">
     <span>正式条数 {{ formalCount }}</span>
     <span>草案条数 {{ draftCount }}</span>

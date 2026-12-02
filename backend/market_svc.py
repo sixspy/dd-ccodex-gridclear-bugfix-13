@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from auth import AuthHeader, require_trader_or_dispatcher, require_user
-from db import connect, now_iso, write_audit
+from db import connect, now_iso, reconcile_mark_for_period, write_audit
 
 router = APIRouter(tags=["market"])
 
@@ -135,6 +135,27 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
                ORDER BY id DESC LIMIT 1""",
             (period_id,),
         ).fetchone()
+        # BUGFIX-13 看板显位：对账完成意味着结果已对外确认，看板钉住对账版快照；
+        # 对账后的二次演算只是新草稿，单独计数展示，不得冒充首次正式结果。
+        mark = reconcile_mark_for_period(conn, period_id)
+        if mark:
+            pinned = conn.execute(
+                "SELECT * FROM clearing_snapshots WHERE id=?",
+                (mark["snapshot_id"],),
+            ).fetchone()
+            if pinned:
+                snap = pinned
+        latest_run = conn.execute(
+            """SELECT id, run_mode FROM clearing_runs WHERE period_id=?
+               ORDER BY id DESC LIMIT 1""",
+            (period_id,),
+        ).fetchone()
+        post_reconcile_drafts = 0
+        if mark:
+            post_reconcile_drafts = conn.execute(
+                "SELECT COUNT(*) c FROM clearing_runs WHERE period_id=? AND id>?",
+                (period_id, mark["last_run_id"]),
+            ).fetchone()["c"]
         gate = conn.execute(
             "SELECT state FROM gate_states WHERE period_id=?", (period_id,)
         ).fetchone()
@@ -152,4 +173,12 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
         "congestion_locked": bool(lock and lock["locked"]),
         "latest_snapshot": dict(snap) if snap else None,
         "formal_settlement_mwh": formal_sum,
+        "reconciled": bool(mark),
+        "reconcile_snapshot_id": mark["snapshot_id"] if mark else None,
+        "reconciled_by": mark["reconciled_by"] if mark else None,
+        "reconciled_at": mark["reconciled_at"] if mark else None,
+        "post_reconcile_draft_runs": post_reconcile_drafts,
+        "latest_run_is_post_reconcile_draft": bool(
+            mark and latest_run and latest_run["id"] > mark["last_run_id"]
+        ),
     }
